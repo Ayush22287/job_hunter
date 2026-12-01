@@ -1,10 +1,16 @@
 """
-Job Radar v4 - GCCs + Startups + Portals (Level-Aware)
-======================================================
+Job Radar v5 - GCCs + Startups + Talent500 + All Major Portals (Level-Aware)
+============================================================================
 Targets: Azure Cloud Operations, Cloud Support, Cloud Engineer, AKS Support,
          Platform Operations, DevOps Support, and Associate SRE (~1.5 yrs exp).
 
-Install:  pip install requests python-jobspy
+Sources:
+- Direct Career Pages: Greenhouse, Lever, Ashby, SmartRecruiters, Workday (GCCs)
+- Talent500 GCC listings (via Google Jobs site filter)
+- Portals: LinkedIn, Naukri, Indeed, Glassdoor, Google Jobs (aggregates
+  Instahyre, Hirist, Foundit, Wellfound, Cutshort, etc.)
+
+Install:  pip install requests git+https://github.com/speedyapply/JobSpy.git
 Env vars: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID   (optional - prints if missing)
 Tuning  : HOURS_OLD=168  MY_EXP_YEARS=1.5  REMOTE_ONLY=0  MIN_MATCH_PCT=40
           MAX_ALERTS=30  FETCH_LINKEDIN_DESC=1
@@ -291,7 +297,7 @@ def evaluate(company, title, location, desc, link, source, posted,
         return
     RUN_KEYS.update({key, link})
     JOBS.append({
-        "tier": tier, "pct": pct, "gcc": is_gcc(company),
+        "tier": tier, "pct": pct, "gcc": is_gcc(company) or source == "Talent500",
         "company": company, "title": title, "location": location,
         "mode": mode, "exp": fmt_exp(exp),
         "matched": ", ".join(core + support), "gaps": ", ".join(gaps),
@@ -323,8 +329,8 @@ GREENHOUSE_COMPANIES = [
     "dream11", "upgrad", "pine-labs", "urbancompany", "lenskart", "nykaa",
     "cars24", "spinny", "acko", "digit", "slice", "jupiter", "fi",
     "smallcase", "zerodha", "khatabook", "udaan", "delhivery", "shiprocket",
-    "darwinbox", "leadsqaured", "hasura", "atlan", "icertis", "highradius",
-    "zenoti", "amagi", "leadsquared", "mpl", "winzo", "pocketfm",
+    "darwinbox", "leadsquared", "hasura", "atlan", "icertis", "highradius",
+    "zenoti", "amagi", "mpl", "winzo", "pocketfm",
 ]
 
 LEVER_COMPANIES = [
@@ -418,7 +424,6 @@ def smartrecruiters_one(company):
         loc_str = f"{loc.get('city', '')}, {loc.get('country', '')}".strip(", ")
         posted = parse_dt(j.get("releasedDate"))
         ref_url = f"https://jobs.smartrecruiters.com/{company}/{j.get('id', '')}"
-        # Fetch full description only if title & location look promising
         title = j.get("name", "")
         if not TARGET_RE.search(title) or not location_ok(loc_str):
             continue
@@ -473,7 +478,7 @@ def fetch_career_pages():
 
 
 # ==========================================
-# 7. PORTALS: LinkedIn + Indeed + Naukri
+# 7. TALENT500 + ALL JOB PORTALS
 # ==========================================
 SEARCH_QUERIES = [
     "Azure Cloud Operations Engineer",
@@ -492,23 +497,75 @@ SEARCH_PLAN = [
     ("Bengaluru", False), ("Hyderabad", False), ("Pune", False), ("Chennai", False),
 ]
 
+TALENT500_QUERIES = [
+    'site:talent500.com/jobs "Azure" ("Cloud" OR "SRE" OR "DevOps" OR "Support")',
+    'site:talent500.com/jobs ("AKS" OR "Kubernetes" OR "Dynatrace") India',
+    'site:talent500.com/jobs "Site Reliability" OR "Cloud Operations" India',
+    'site:talent500.com/jobs "Cloud Support" OR "Platform Engineer" India',
+]
+
 
 def _clean(v, default=""):
     s = str(v) if v is not None else default
     return default if s in ("nan", "None", "NaT") else s
 
 
+def fetch_talent500():
+    if not JOBSPY_AVAILABLE:
+        return
+    for q in TALENT500_QUERIES:
+        try:
+            df = scrape_jobs(
+                site_name=["google"],
+                search_term="Azure Cloud SRE",
+                google_search_term=q,
+                location="India",
+                hours_old=HOURS_OLD,
+                results_wanted=30,
+                country_indeed="india",
+            )
+        except Exception as e:
+            print(f"[Talent500 Error] '{q}': {e}")
+            time.sleep(random.uniform(2, 4))
+            continue
+        time.sleep(random.uniform(2, 4))
+        if df is None or df.empty:
+            continue
+        for _, row in df.iterrows():
+            link = _clean(row.get("job_url_direct")) or _clean(row.get("job_url"))
+            desc = _clean(row.get("description"))
+            posted = parse_dt(_clean(row.get("date_posted"))[:10] + "T00:00:00+00:00") \
+                if _clean(row.get("date_posted")) else None
+            evaluate(
+                _clean(row.get("company"), "Talent500 GCC"),
+                _clean(row.get("title")),
+                _clean(row.get("location"), "India"),
+                desc,
+                link,
+                "Talent500",
+                posted,
+                exp_hint=_clean(row.get("experience_range")),
+                remote_flag=True if row.get("is_remote") is True else None,
+            )
+
+
 def fetch_portals():
     if not JOBSPY_AVAILABLE:
-        print("python-jobspy not installed (pip install python-jobspy). Skipping portals.")
+        print("python-jobspy not installed. Skipping portals.")
         return
     for query in SEARCH_QUERIES:
         for loc, remote in SEARCH_PLAN:
+            google_q = f"{query} jobs in {loc} since yesterday" if HOURS_OLD <= 48 else f"{query} jobs in {loc}"
             try:
                 df = scrape_jobs(
-                    site_name=["indeed", "linkedin", "naukri"],
-                    search_term=query, location=loc, is_remote=remote,
-                    hours_old=HOURS_OLD, results_wanted=25, country_indeed="india",
+                    site_name=["indeed", "linkedin", "naukri", "glassdoor", "google"],
+                    search_term=query,
+                    google_search_term=google_q,
+                    location=loc,
+                    is_remote=remote,
+                    hours_old=HOURS_OLD,
+                    results_wanted=25,
+                    country_indeed="india",
                     linkedin_fetch_description=FETCH_LINKEDIN_DESC,
                 )
             except Exception as e:
@@ -605,7 +662,12 @@ if __name__ == "__main__":
     print("Scanning GCC & startup career pages...")
     fetch_career_pages()
     print(f"  career-page matches so far: {len(JOBS)}")
-    print(f"Scanning LinkedIn/Indeed/Naukri ({len(SEARCH_QUERIES) * len(SEARCH_PLAN)} searches)...")
+
+    print("Scanning Talent500 GCC listings...")
+    fetch_talent500()
+    print(f"  matches after Talent500: {len(JOBS)}")
+
+    print(f"Scanning LinkedIn/Naukri/Indeed/Glassdoor/Google ({len(SEARCH_QUERIES) * len(SEARCH_PLAN)} searches)...")
     fetch_portals()
 
     tier_rank = {"A": 0, "B": 1}
