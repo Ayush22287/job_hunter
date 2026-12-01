@@ -1,17 +1,12 @@
 """
-Ayush's Job Radar v3  -  level-aware matching
-=============================================
-Only keeps jobs that fit YOUR level (~1 year, Azure + Dynatrace + monitoring/RCA)
-and shows, for every job:
-   * match % and tier (A = apply now, B = good fit / small stretch)
-   * experience the job asks for
-   * which of your skills match
-   * which required technologies you DON'T have yet (your skill gaps)
-   * work mode (Remote / Hybrid / Onsite)
+Job Radar v4 - GCCs + Startups + Portals (Level-Aware)
+======================================================
+Targets: Azure Cloud Operations, Cloud Support, Cloud Engineer, AKS Support,
+         Platform Operations, DevOps Support, and Associate SRE (~1.5 yrs exp).
 
 Install:  pip install requests python-jobspy
 Env vars: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID   (optional - prints if missing)
-Tuning  : HOURS_OLD=168  MY_EXP_YEARS=1  REMOTE_ONLY=0  MIN_MATCH_PCT=40
+Tuning  : HOURS_OLD=168  MY_EXP_YEARS=1.5  REMOTE_ONLY=0  MIN_MATCH_PCT=40
           MAX_ALERTS=30  FETCH_LINKEDIN_DESC=1
 """
 
@@ -37,13 +32,13 @@ except ImportError:
 # 0. SETTINGS
 # ==========================================
 HOURS_OLD = int(os.environ.get("HOURS_OLD", "168"))
-MY_EXP_YEARS = int(os.environ.get("MY_EXP_YEARS", "1"))
-MAX_MIN_EXP = MY_EXP_YEARS + 2          # job asking more than this is rejected
+MY_EXP_YEARS = float(os.environ.get("MY_EXP_YEARS", "1.5"))
+MAX_MIN_EXP = int(MY_EXP_YEARS) + 2     # rejects jobs asking > 3 yrs minimum
 REMOTE_ONLY = os.environ.get("REMOTE_ONLY", "0") == "1"
 MIN_MATCH_PCT = int(os.environ.get("MIN_MATCH_PCT", "40"))
 MAX_ALERTS = int(os.environ.get("MAX_ALERTS", "30"))
 FETCH_LINKEDIN_DESC = os.environ.get("FETCH_LINKEDIN_DESC", "1") == "1"
-TARGET_SCORE = 16                        # score that equals 100% match
+TARGET_SCORE = 16                       # score that equals 100% match
 STATE_FILE, CSV_FILE, STATE_KEEP_DAYS = "seen_jobs.json", "jobs_found.csv", 30
 
 NOW = datetime.now(timezone.utc)
@@ -54,47 +49,61 @@ CUTOFF_TIME = NOW - timedelta(hours=HOURS_OLD)
 # ==========================================
 CORE_SKILLS = {
     "dynatrace": 4, "azure": 3, "azure monitor": 3, "log analytics": 3,
-    "application insights": 3, "kql": 3, "aks": 2, "observability": 2,
-    "monitoring": 2, "incident": 2, "root cause": 2, "rca": 2, "slo": 2,
-    "synthetic": 2, "event hub": 2, "iot hub": 2, "azure devops": 2,
-    "alerting": 1, "sla": 1, "key vault": 1, "service bus": 1, "smartscape": 2,
+    "application insights": 3, "kql": 3, "dql": 3, "aks": 3,
+    "azure kubernetes": 3, "observability": 2, "monitoring": 2, "incident": 2,
+    "root cause": 2, "rca": 2, "slo": 2, "synthetic": 2, "event hub": 2,
+    "iot hub": 2, "kafka": 2, "distributed tracing": 2, "smartscape": 2,
+    "azure devops": 2, "vmss": 2, "api management": 2, "alerting": 1,
+    "sla": 1, "key vault": 1, "service bus": 1,
 }
 SUPPORT_SKILLS = {
-    "kubernetes": 1, "docker": 1, "linux": 1, "terraform": 1, "grafana": 1,
-    "prometheus": 1, "ci/cd": 1, "git": 1, "python": 1, "bash": 1,
-    "powershell": 1, "servicenow": 1, "itil": 1, "datadog": 1, "new relic": 1,
-    "splunk": 1, "helm": 1, "bicep": 1, "infrastructure as code": 1,
+    "kubernetes": 2, "docker": 1, "linux": 2, "terraform": 1, "bicep": 1,
+    "grafana": 1, "prometheus": 1, "ci/cd": 1, "git": 1, "python": 1,
+    "bash": 1, "powershell": 1, "servicenow": 1, "jira": 1, "itil": 1,
+    "datadog": 1, "new relic": 1, "splunk": 1, "helm": 1,
+    "infrastructure as code": 1, "dns": 1, "tls": 1, "load balancer": 1,
+    "networking": 1, "vnet": 1, "nsg": 1, "private endpoint": 1,
 }
-# A job must mention at least one of these (your real strengths)
-ANCHORS = ["azure", "dynatrace", "application insights", "log analytics", "kql"]
+# A job must mention at least one of these
+ANCHORS = [
+    "azure", "dynatrace", "aks", "application insights",
+    "log analytics", "kql", "kubernetes", "observability",
+]
 
-# Technologies you do NOT have. Shown as "gaps" and they reduce the match score.
+# Technologies you do NOT have yet (shown as gaps & slightly reduce score)
 GAP_TECH = [
     "aws", "gcp", "google cloud", "java", "golang", "c#", ".net", "windows server",
-    "oracle", "sql server", "kafka", "elasticsearch", "jenkins", "puppet", "chef",
+    "oracle", "sql server", "elasticsearch", "jenkins", "puppet", "chef",
     "openshift", "vmware", "ansible", "nginx", "ruby", "scala", "php",
 ]
 
 # ==========================================
-# 2. TITLE RULES
+# 2. TITLE & DESCRIPTION RULES
 # ==========================================
 TARGET_RE = re.compile(
-    r"\bsre\b|site reliability|reliability engineer|azure|cloud (engineer|operations|ops|support|infrastructure|associate|analyst)"
+    r"\bsre\b|site reliability|reliability engineer|azure"
+    r"|cloud (engineer|operations|ops|support|infrastructure|associate|analyst|production|platform)"
     r"|devops|observability|monitoring|dynatrace|production support|application support"
-    r"|platform (engineer|support)|infrastructure (engineer|operations|support)", re.I)
+    r"|platform (engineer|operations|support)|infrastructure (engineer|operations|support)"
+    r"|aks support|kubernetes", re.I)
 
 SENIOR_RE = re.compile(
     r"\bsenior\b|\bsr\b\.?|\bstaff\b|\bprincipal\b|\blead\b|\bmanager\b|\bdirector\b|\barchitect\b"
     r"|\bhead\b|\bvp\b|\bvice president\b|\bdistinguished\b|\biii\b|\biv\b|\bintern(ship)?\b|\bconsultant\b", re.I)
 
-# Always rejected (these were the irrelevant Naukri/NOC results)
 NEG_STRICT_RE = re.compile(
     r"developer|full ?stack|front ?end|back ?end|data (scientist|analyst|engineer)|machine learning|\bml\b"
     r"|\bai\b|security|soc analyst|\bqa\b|tester|sales|customer|service desk|help ?desk|desktop"
     r"|\bnoc\b|\bdba\b|database admin|windows|network engineer|\bsap\b|recruit|\bhr\b", re.I)
-# Rejected unless the title also has a cloud/SRE word
+
 NEG_SOFT_RE = re.compile(r"software engineer|\bsde\b|technical support|support engineer", re.I)
-SOFT_EXCEPTION_RE = re.compile(r"\bsre\b|site reliability|azure|dynatrace|devops|cloud", re.I)
+SOFT_EXCEPTION_RE = re.compile(
+    r"\bsre\b|site reliability|azure|dynatrace|devops|cloud|aks|kubernetes|infrastructure|platform", re.I)
+
+# Reject "fake cloud support" JDs that are actually desktop / M365 / password-reset roles
+AVOID_DESC_RE = re.compile(
+    r"password resets?|desktop support|microsoft 365 end[- ]user|office 365 support|"
+    r"outlook troubleshooting|printer|hardware troubleshooting|active directory password", re.I)
 
 JUNIOR_RE = re.compile(r"\b(associate|junior|jr|entry|fresher|trainee|engineer i|l1|l2|graduate)\b", re.I)
 LEVEL_II_RE = re.compile(r"\b(ii|2)\s*$|\b(ii|2)\b", re.I)
@@ -107,6 +116,21 @@ INDIA_PLACES = [
 ]
 REMOTE_OK_WORDS = ["india", "apac", "asia", "anywhere", "worldwide", "global"]
 
+# Used to highlight top GCCs in Telegram/CSV regardless of where the job was scraped
+TOP_GCC_KEYWORDS = [
+    "jpmorgan", "jp morgan", "goldman sachs", "morgan stanley", "barclays", "citi",
+    "citibank", "american express", "amex", "mastercard", "visa", "hsbc",
+    "deutsche bank", "wells fargo", "state street", "nomura", "ubs", "fidelity",
+    "bny mellon", "standard chartered", "natwest", "societe generale", "vanguard",
+    "walmart", "target", "lowe's", "lowes", "tesco", "ikea", "optum", "unitedhealth",
+    "philips", "siemens", "bosch", "sap", "cisco", "oracle", "adobe", "intuit",
+    "paypal", "shell", "chevron", "exxonmobil", "bp", "boeing", "airbus",
+    "mercedes-benz", "daimler", "ford", "general motors", "abbott", "novartis",
+    "astrazeneca", "eli lilly", "pfizer", "amgen", "evernorth", "cigna",
+    "hitachi", "honeywell", "schneider electric", "qualcomm", "nvidia", "intel",
+    "fedex", "maersk", "marriott", "expedia", "booking", "comcast", "verizon",
+]
+
 
 # ==========================================
 # 3. HELPERS
@@ -117,6 +141,11 @@ def contains(term: str, text: str) -> bool:
 
 def strip_html(raw: str) -> str:
     return re.sub(r"<[^>]+>", " ", html.unescape(raw or ""))
+
+
+def is_gcc(company: str) -> bool:
+    c = (company or "").lower()
+    return any(g in c for g in TOP_GCC_KEYWORDS)
 
 
 def parse_dt(value):
@@ -150,8 +179,6 @@ def work_mode(location: str, desc: str, remote_flag=None) -> str:
 
 
 def parse_experience(text: str, trust: bool = False):
-    """Returns (min_years, max_years_or_None) or None. trust=True skips the
-    'experience' context check (for fields that are already experience ranges)."""
     text = (text or "").lower()
     patterns = [
         (r"(\d{1,2})\s*(?:-|–|—|to)\s*(\d{1,2})\s*\+?\s*(?:years?|yrs?)", True),
@@ -171,7 +198,7 @@ def parse_experience(text: str, trust: bool = False):
             found.append((int(m.group(1)), int(m.group(2)) if is_range else None))
     if not found:
         return None
-    return max(found, key=lambda c: c[0])   # the strictest requirement mentioned
+    return max(found, key=lambda c: c[0])
 
 
 def fmt_exp(exp) -> str:
@@ -182,7 +209,7 @@ def fmt_exp(exp) -> str:
 
 
 # ==========================================
-# 4. STATE (never alert the same job twice)
+# 4. STATE
 # ==========================================
 def load_state() -> dict:
     try:
@@ -201,7 +228,7 @@ FAILED_SLUGS = []
 
 
 # ==========================================
-# 5. THE MATCHER (one place that decides everything)
+# 5. THE MATCHER
 # ==========================================
 def evaluate(company, title, location, desc, link, source, posted,
              exp_hint="", level_hint="", remote_flag=None):
@@ -220,6 +247,10 @@ def evaluate(company, title, location, desc, link, source, posted,
     if not location_ok(location, desc):
         return
 
+    # Reject desktop / password-reset support traps
+    if AVOID_DESC_RE.search(desc):
+        return
+
     mode = work_mode(location, desc, remote_flag)
     if REMOTE_ONLY and mode != "Remote":
         return
@@ -233,12 +264,12 @@ def evaluate(company, title, location, desc, link, source, posted,
     tier_cap = "A"
     if exp:
         if exp[0] > MAX_MIN_EXP:
-            return                       # needs more than you have -> skip
+            return
         if exp[0] == MAX_MIN_EXP:
-            tier_cap = "B"               # small stretch
+            tier_cap = "B"
     else:
         if not JUNIOR_RE.search(tl):
-            tier_cap = "B"               # unknown experience -> not "apply now"
+            tier_cap = "B"
     if LEVEL_II_RE.search(tl) and not exp:
         tier_cap = "B"
     if "mid-senior" in (level_hint or "").lower() and not exp:
@@ -260,8 +291,9 @@ def evaluate(company, title, location, desc, link, source, posted,
         return
     RUN_KEYS.update({key, link})
     JOBS.append({
-        "tier": tier, "pct": pct, "company": company, "title": title,
-        "location": location, "mode": mode, "exp": fmt_exp(exp),
+        "tier": tier, "pct": pct, "gcc": is_gcc(company),
+        "company": company, "title": title, "location": location,
+        "mode": mode, "exp": fmt_exp(exp),
         "matched": ", ".join(core + support), "gaps": ", ".join(gaps),
         "source": source, "posted": posted.strftime("%Y-%m-%d") if posted else "",
         "link": link, "_key": key,
@@ -269,29 +301,69 @@ def evaluate(company, title, location, desc, link, source, posted,
 
 
 # ==========================================
-# 6. COMPANY CAREER PAGES (ATS APIs)
+# 6. STARTUP & GCC CAREER PAGES (ATS APIs)
 # ==========================================
 GREENHOUSE_COMPANIES = [
+    # Observability / Cloud / DevOps
     "grafanalabs", "datadog", "newrelic", "elastic", "honeycomb", "chronosphere",
     "logicmonitor", "sumologic", "pagerduty", "cribl", "kentik", "catchpoint",
     "gitlab", "cloudflare", "hashicorp", "digitalocean", "fastly", "netlify",
     "vercel", "circleci", "jfrog", "pulumi", "kong", "spectrocloud", "harness",
     "databricks", "rubrik", "cohesity", "purestorage", "netapp", "couchbase",
     "cockroachlabs", "redis", "confluent", "crowdstrike", "zscaler", "okta",
+    "dynatrace", "nutanix", "mongodb", "canonical", "thoughtspot", "sprinklr",
+    "snyk", "sentinelone", "lacework", "wiz", "aquasecurity", "armis",
+    # Global SaaS / Product
     "stripe", "twilio", "zendesk", "hubspot", "postman", "browserstack",
-    "chargebee", "razorpay", "clevertap", "moengage", "freshworks", "druva",
-    "innovaccer", "gupshup", "canonical", "phonepe", "groww", "cred", "meesho",
-    "swiggy", "zeta", "juspay", "sharechat", "dream11", "upgrad", "pine-labs",
-    "nutanix", "mongodb", "dynatrace", "thoughtspot", "sprinklr",
+    "chargebee", "freshworks", "druva", "atlassian", "figma", "notion",
+    "airtable", "miro", "amplitude", "mixpanel", "segment", "retool",
+    # Indian Startups & Unicorns
+    "razorpay", "clevertap", "moengage", "innovaccer", "gupshup", "phonepe",
+    "groww", "cred", "meesho", "swiggy", "zeta", "juspay", "sharechat",
+    "dream11", "upgrad", "pine-labs", "urbancompany", "lenskart", "nykaa",
+    "cars24", "spinny", "acko", "digit", "slice", "jupiter", "fi",
+    "smallcase", "zerodha", "khatabook", "udaan", "delhivery", "shiprocket",
+    "darwinbox", "leadsqaured", "hasura", "atlan", "icertis", "highradius",
+    "zenoti", "amagi", "leadsquared", "mpl", "winzo", "pocketfm",
 ]
+
 LEVER_COMPANIES = [
     "rackspace", "veeam", "sysdig", "percona", "scylladb", "hevodata", "yellow-ai",
     "plum", "sprinto", "leena-ai", "lambdatest", "cred", "paytm", "meesho",
-    "upgrad", "zeta", "mindtickle", "whatfix",
+    "upgrad", "zeta", "mindtickle", "whatfix", "keka", "fampay", "navi",
+    "bharatpe", "cashfree", "setu", "perfios", "signzy", "karza", "gupshup",
+    "observeai", "uniphore", "kore-ai", "haptik", "exotel", "kaleyra",
 ]
+
 ASHBY_COMPANIES = [
     "vultr", "clickhouse", "supabase", "render", "tailscale", "teleport",
     "infisical", "posthog", "checkly", "betterstack", "incident-io", "rootly",
+    "linear", "raycast", "replit", "modal", "fly-io", "railway", "neon",
+    "turso", "upstash", "resend", "clerk", "workos", "stytch",
+]
+
+# Top GCCs & Enterprises using SmartRecruiters public API
+SMARTRECRUITERS_COMPANIES = [
+    "Visa", "BoschGroup", "ServiceNow", "Equinox", "Skechers", "IKEA",
+    "Euroclear", "Experian", "PublicisSapient", "AveryDennison",
+]
+
+# Top GCCs using Workday public CXS endpoint: (display_name, tenant, wd_num, site_id)
+WORKDAY_GCCS = [
+    ("Mastercard", "mastercard", "wd1", "CorporateCareers"),
+    ("Target", "target", "wd5", "targetcareers"),
+    ("Walmart Global Tech", "walmart", "wd5", "WalmartExternal"),
+    ("PayPal", "paypal", "wd1", "jobs"),
+    ("Barclays", "barclays", "wd3", "External_Career_Site_Barclays"),
+    ("Wells Fargo", "wd1", "wd1", "WellsFargoJobs"),
+    ("Adobe", "adobe", "wd5", "external_experienced"),
+    ("NVIDIA", "nvidia", "wd5", "NVIDIAExternalCareerSite"),
+    ("Cisco", "cisco", "wd5", "Cisco_Careers"),
+    ("Philips", "philips", "wd3", "jobs-and-careers"),
+    ("State Street", "statestreet", "wd1", "Global"),
+    ("Fidelity", "fmr", "wd1", "FidelityCareers"),
+    ("Shell", "shell", "wd3", "ShellCareers"),
+    ("Lowe's India", "lowes", "wd5", "LWS_External_Careers"),
 ]
 
 
@@ -336,30 +408,89 @@ def ashby_one(company):
                  parse_dt(j.get("publishedAt")), remote_flag=bool(j.get("isRemote")))
 
 
+def smartrecruiters_one(company):
+    data = _get_json(
+        f"https://api.smartrecruiters.com/v1/companies/{company}/postings?limit=100&q=Azure",
+        f"smartrecruiters:{company}",
+    )
+    for j in (data or {}).get("content", []):
+        loc = j.get("location") or {}
+        loc_str = f"{loc.get('city', '')}, {loc.get('country', '')}".strip(", ")
+        posted = parse_dt(j.get("releasedDate"))
+        ref_url = f"https://jobs.smartrecruiters.com/{company}/{j.get('id', '')}"
+        # Fetch full description only if title & location look promising
+        title = j.get("name", "")
+        if not TARGET_RE.search(title) or not location_ok(loc_str):
+            continue
+        detail = _get_json(j.get("ref", ""), f"sr-detail:{company}") or {}
+        sections = (detail.get("jobAd") or {}).get("sections") or {}
+        desc = " ".join(strip_html((sections.get(k) or {}).get("text", ""))
+                        for k in ("jobDescription", "qualifications", "additionalInformation"))
+        evaluate(company, title, loc_str, desc, ref_url, "GCC Career Page", posted)
+
+
+def workday_one(entry):
+    name, tenant, wd_num, site_id = entry
+    base = f"https://{tenant}.{wd_num}.myworkdayjobs.com"
+    url = f"{base}/wday/cxs/{tenant}/{site_id}/jobs"
+    for term in ("Azure", "Cloud Support", "Site Reliability"):
+        try:
+            res = requests.post(
+                url,
+                json={"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": term},
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                timeout=15,
+            )
+            if res.status_code != 200:
+                FAILED_SLUGS.append(f"workday:{name}")
+                return
+            postings = res.json().get("jobPostings", [])
+        except Exception as e:
+            print(f"[Error] workday:{name}: {e}")
+            return
+        for p in postings:
+            title = p.get("title", "")
+            loc = p.get("locationsText", "")
+            ext_path = p.get("externalPath", "")
+            if not ext_path or not TARGET_RE.search(title) or not location_ok(loc):
+                continue
+            detail_url = f"{base}/wday/cxs/{tenant}/{site_id}{ext_path}"
+            detail = _get_json(detail_url, f"wd-detail:{name}") or {}
+            info = detail.get("jobPostingInfo") or {}
+            desc = strip_html(info.get("jobDescription", ""))
+            posted = parse_dt(info.get("startDate"))
+            link = f"{base}/en-US/{site_id}{ext_path}"
+            evaluate(name, title, loc, desc, link, "GCC Career Page", posted)
+
+
 def fetch_career_pages():
     with ThreadPoolExecutor(max_workers=10) as ex:
         list(ex.map(greenhouse_one, GREENHOUSE_COMPANIES))
         list(ex.map(lever_one, LEVER_COMPANIES))
         list(ex.map(ashby_one, ASHBY_COMPANIES))
+        list(ex.map(smartrecruiters_one, SMARTRECRUITERS_COMPANIES))
+        list(ex.map(workday_one, WORKDAY_GCCS))
 
 
 # ==========================================
-# 7. PORTALS: LinkedIn + Indeed + Naukri (covers every company posting there)
+# 7. PORTALS: LinkedIn + Indeed + Naukri
 # ==========================================
 SEARCH_QUERIES = [
-    "Azure Dynatrace",
-    "Dynatrace engineer",
-    "Azure monitoring engineer",
-    "Azure cloud support engineer",
+    "Azure Cloud Operations Engineer",
+    "Azure Cloud Support Engineer",
+    "Cloud Support Engineer AKS",
+    "Azure Support Engineer",
     "Associate Site Reliability Engineer Azure",
-    "Cloud operations engineer Azure",
-    "Azure DevOps engineer",
-    "Observability engineer",
-    "Azure cloud engineer",
+    "SRE Support Engineer",
+    "Platform Operations Engineer Azure",
+    "DevOps Support Engineer Azure",
+    "Azure Dynatrace",
+    "Azure Cloud Engineer",
 ]
-# (location, remote_only_search)
-SEARCH_PLAN = [("India", True), ("India", False), ("Noida", False), ("Gurugram", False),
-               ("Bengaluru", False), ("Hyderabad", False), ("Pune", False), ("Chennai", False)]
+SEARCH_PLAN = [
+    ("India", True), ("India", False), ("Noida", False), ("Gurugram", False),
+    ("Bengaluru", False), ("Hyderabad", False), ("Pune", False), ("Chennai", False),
+]
 
 
 def _clean(v, default=""):
@@ -389,7 +520,7 @@ def fetch_portals():
                 continue
             for _, row in df.iterrows():
                 desc = _clean(row.get("description"))
-                extra_skills = _clean(row.get("skills"))          # Naukri tag list
+                extra_skills = _clean(row.get("skills"))
                 if extra_skills:
                     desc = f"{desc} {extra_skills}"
                 direct, portal = _clean(row.get("job_url_direct")), _clean(row.get("job_url"))
@@ -409,7 +540,7 @@ def fetch_portals():
 # 8. OUTPUT
 # ==========================================
 def save_csv(jobs):
-    fields = ["tier", "pct", "company", "title", "location", "mode", "exp",
+    fields = ["tier", "gcc", "pct", "company", "title", "location", "mode", "exp",
               "matched", "gaps", "source", "posted", "link"]
     new = not os.path.exists(CSV_FILE)
     with open(CSV_FILE, "a", newline="", encoding="utf-8") as f:
@@ -423,8 +554,9 @@ def fmt(j):
     e = html.escape
     icon = {"Remote": "🏠", "Hybrid": "🔀", "Onsite": "🏢"}[j["mode"]]
     tier = "🟢 A – apply now" if j["tier"] == "A" else "🟡 B – good fit / small stretch"
+    gcc_tag = "  🏛 <b>GCC</b>" if j["gcc"] else ""
     lines = [
-        f"{tier}  |  {j['pct']}% match",
+        f"{tier}  |  {j['pct']}% match{gcc_tag}",
         f"🏢 <b>{e(j['company'])}</b> ({e(j['source'])})",
         f"📌 {e(j['title'])}",
         f"💼 Experience: <b>{e(j['exp'])}</b>   (you: ~{MY_EXP_YEARS} yr)",
@@ -445,7 +577,8 @@ def send_telegram(jobs):
         print("\n\n".join(re.sub(r"<[^>]+>", "", b) for b in blocks))
         return
     a = sum(1 for j in jobs if j["tier"] == "A")
-    header = (f"🚀 <b>Job Radar: {len(jobs)} new jobs ({a} tier-A) · "
+    g = sum(1 for j in jobs if j["gcc"])
+    header = (f"🚀 <b>Job Radar: {len(jobs)} new jobs ({a} tier-A, {g} GCC) · "
               f"{len({j['company'].lower() for j in jobs})} companies · last {max(1, HOURS_OLD // 24)}d</b>\n\n")
     msgs, cur = [], header
     for b in blocks:
@@ -469,7 +602,7 @@ def send_telegram(jobs):
 if __name__ == "__main__":
     print(f"Window {HOURS_OLD}h | your exp {MY_EXP_YEARS}y (accepting jobs asking <= {MAX_MIN_EXP}y) "
           f"| remote_only={REMOTE_ONLY}")
-    print("Scanning company career pages...")
+    print("Scanning GCC & startup career pages...")
     fetch_career_pages()
     print(f"  career-page matches so far: {len(JOBS)}")
     print(f"Scanning LinkedIn/Indeed/Naukri ({len(SEARCH_QUERIES) * len(SEARCH_PLAN)} searches)...")
@@ -477,14 +610,15 @@ if __name__ == "__main__":
 
     tier_rank = {"A": 0, "B": 1}
     mode_rank = {"Remote": 0, "Hybrid": 1, "Onsite": 2}
-    JOBS.sort(key=lambda j: (tier_rank[j["tier"]], mode_rank[j["mode"]], -j["pct"]))
+    # Sort: Tier A first, then GCCs, then Remote/Hybrid, then highest match %
+    JOBS.sort(key=lambda j: (tier_rank[j["tier"]], not j["gcc"], mode_rank[j["mode"]], -j["pct"]))
     print(f"Total new matches: {len(JOBS)} from {len({j['company'].lower() for j in JOBS})} companies")
     if FAILED_SLUGS:
-        print("Career-page slugs not found: " + ", ".join(sorted(FAILED_SLUGS)))
+        print("Career-page slugs not found: " + ", ".join(sorted(set(FAILED_SLUGS))))
 
     if JOBS:
-        save_csv(JOBS)                         # everything goes to the CSV
-        send_telegram(JOBS[:MAX_ALERTS])       # best ones go to Telegram
+        save_csv(JOBS)
+        send_telegram(JOBS[:MAX_ALERTS])
         for j in JOBS:
             STATE[j["_key"]] = NOW.isoformat()
         with open(STATE_FILE, "w", encoding="utf-8") as f:
